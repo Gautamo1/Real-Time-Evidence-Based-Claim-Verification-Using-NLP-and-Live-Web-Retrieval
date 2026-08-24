@@ -1,9 +1,17 @@
 import httpx
+import time
 import wikipediaapi
 import wikipedia
+from functools import lru_cache
 from src.config import SERPER_API_KEY
 
+WIKIPEDIA_CACHE = {}
+WEBSEARCH_CHACHE = {}
+
 def search_web(query: str, num_results: int = 5) -> list[str]:
+    if query in WEBSEARCH_CHACHE:
+        return WEBSEARCH_CHACHE[query]
+    
     if SERPER_API_KEY is None:
         return []
 
@@ -19,12 +27,17 @@ def search_web(query: str, num_results: int = 5) -> list[str]:
         organic = response.json()['organic']
 
         snippets = [x['snippet'] for x in organic]
+        WEBSEARCH_CHACHE[query] = snippets
         return snippets
     except Exception as e:
         print(f'Exception occurred: {e}')
         return []
 
 def search_wikipedia(query: str, sentences: int = 10) -> list[str]:
+
+    if query in WIKIPEDIA_CACHE:
+        return WIKIPEDIA_CACHE[query]
+
     wiki = wikipediaapi.Wikipedia(
         user_agent="ClaimVerifier/1.0",
         language="en"
@@ -47,6 +60,8 @@ def search_wikipedia(query: str, sentences: int = 10) -> list[str]:
                     for sentence in sentences_list
                     if len(sentence) > 30
                 ]
+
+                WIKIPEDIA_CACHE[query] = filtered_list[:sentences]
 
                 return filtered_list[:sentences]
 
