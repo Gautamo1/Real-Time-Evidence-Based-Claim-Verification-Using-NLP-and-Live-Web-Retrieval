@@ -2,7 +2,7 @@ import streamlit as st
 import sys
 sys.path.append('src')
 
-from pipeline import verify_claim
+from src.pipeline import verify_claim
 
 # Page config
 st.set_page_config(
@@ -57,9 +57,15 @@ if verify_btn and claim.strip():
     st.subheader("📄 Evidence Used")
 
     if result['evidence']:
-        for i, ev in enumerate(result['evidence'], 1):
-            with st.expander(f"Evidence {i}"):
-                st.write(ev)
+        for i, (text, source) in enumerate(
+            zip(result['evidence'], result['sources']), 1
+        ):
+            with st.expander(f"Evidence {i} — {source.get('source', 'Unknown source')}"):
+                st.write(text)
+                if source.get('url'):
+                    st.markdown(f"[🔗 Read full article]({source['url']})")
+                if source.get('title'):
+                    st.caption(f"Source: {source['title']}")
     else:
         st.warning("No evidence retrieved. Verdict based on claim text only.")
 

@@ -24,24 +24,17 @@ def tokenize_pair(claim: str, evidence: list[str]) -> dict:
     encodings = tokenizer(claim, evidence_text, truncation=True, padding='max_length', max_length=MAX_SEQ_LENGTH, return_tensors='pt')
     return encodings
 
-def predict(claim: str, evidence: list[str]) -> tuple:
-    encodings = tokenize_pair(claim, evidence)
-    model = get_model()
+def predict(claim: str, evidence: list[dict]) -> tuple:
+    # Extract text only for model input
+    evidence_texts = [e['text'] for e in evidence]
+    encodings      = tokenize_pair(claim, evidence_texts)
+    model          = get_model()
     model.eval()
 
     with torch.no_grad():
-        inputs = {k:v.to(device) for k, v in encodings.items()}
+        inputs     = {k: v.to(device) for k, v in encodings.items()}
+        outputs    = model(**inputs)
+        probs      = torch.softmax(outputs.logits, dim=-1)
+        confidence, prediction = torch.max(probs, dim=-1)
 
-        outputs = model(**inputs)
-
-        logits = outputs.logits
-
-        probabilities = torch.softmax(logits, dim=-1)
-
-        confidence, prediction = torch.max(probabilities, dim=-1)
-        confidence = float(confidence.item())
-        prediction = ID2LABEL[int(prediction.item())]
-
-    
-
-        return (prediction, confidence)
+    return ID2LABEL[int(prediction.item())], float(confidence.item())

@@ -8,43 +8,50 @@ WIKIPEDIA_CACHE = {}
 WEBSEARCH_CHACHE = {}
 max_retries = 5
 
-def search_web(query: str, num_results: int = 5) -> list[str]:
-    if query in WEBSEARCH_CHACHE:
-        return WEBSEARCH_CHACHE[query]
-    
-    if SERPER_API_KEY is None:
+def search_web(query: str, num_results: int = 5) -> list[dict]:
+    if not SERPER_API_KEY:
         return []
 
-    req_url = 'https://google.serper.dev/search'
     headers = {"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"}
-    payload = {"q": query, "num": num_results} 
+    payload = {"q": query, "num": num_results}
 
-
-    for attempt in range(max_retries):
+    for attempt in range(3):
         try:
-            response = httpx.post(url=req_url, headers=headers, json=payload, timeout=10)
+            response = httpx.post(
+                url='https://google.serper.dev/search',
+                headers=headers,
+                json=payload,
+                timeout=10
+            )
             response.raise_for_status()
             data = response.json()
 
             if 'organic' not in data:
-                print(f"Unexpected response: {data.keys()}")
                 return []
-            
-            snippets = [x['snippet'] for x in response.json()['organic']]
-            WEBSEARCH_CHACHE[query] = snippets
-            return snippets
+
+            # Return dict with snippet, url, and title
+            results = []
+            for r in data['organic']:
+                if r.get('snippet'):
+                    results.append({
+                        'text':   r.get('snippet', ''),
+                        'url':    r.get('link', ''),
+                        'source': r.get('displayLink', ''),
+                        'title':  r.get('title', '')
+                    })
+            return results
 
         except httpx.HTTPStatusError as e:
-            wait_time = 2 ** attempt
-            print(f"Attempt {attempt+1}/{max_retries} failed: HTTP {e}. Retrying in {wait_time}s...")
-            time.sleep(wait_time)
+            wait = 2 ** attempt
+            print(f"Attempt {attempt+1}/3 failed: HTTP {e.response.status_code}. Retrying in {wait}s...")
+            time.sleep(wait)
         except Exception as e:
-            print(f"Attempt {attempt+1}/{max_retries} failed: HTTP {e}. Retrying in {2 ** attempt}s...")
-        print("Max retreis exceeded")
-        return []
+            time.sleep(2 ** attempt)
 
-def search_wikipedia(query: str, sentences: int = 10) -> list[str]:
+    return []
 
+
+def search_wikipedia(query: str, sentences: int = 10) -> list[dict]:
     if query in WIKIPEDIA_CACHE:
         return WIKIPEDIA_CACHE[query]
 
@@ -55,25 +62,29 @@ def search_wikipedia(query: str, sentences: int = 10) -> list[str]:
 
     try:
         pages = wikipedia.search(query, results=5)
-
         if not pages:
             return []
 
         for title in pages:
             page = wiki.page(title)
-
             if page.exists():
-                sentences_list = page.summary.split(". ")
-
-                filtered_list = [
-                    sentence
-                    for sentence in sentences_list
-                    if len(sentence) > 30
+                sentences_list = [
+                    s.strip()
+                    for s in page.summary.split('. ')
+                    if len(s.strip()) > 30
                 ]
-
-                WIKIPEDIA_CACHE[query] = filtered_list[:sentences]
-
-                return filtered_list[:sentences]
+                # Build result dicts with Wikipedia URL
+                results = [
+                    {
+                        'text':   s,
+                        'url':    page.fullurl,
+                        'source': 'wikipedia.org',
+                        'title':  title
+                    }
+                    for s in sentences_list[:sentences]
+                ]
+                WIKIPEDIA_CACHE[query] = results
+                return results
 
         return []
 
@@ -82,9 +93,7 @@ def search_wikipedia(query: str, sentences: int = 10) -> list[str]:
         return []
 
 
-
-def retrieve_evidence(claim: str) -> list[str]:
-    google_results = search_web(query=claim)
+def retrieve_evidence(claim: str) -> list[dict]:
+    web_results  = search_web(query=claim)
     wiki_results = search_wikipedia(query=claim)
-
-    return google_results + wiki_results
+    return web_results + wiki_results
