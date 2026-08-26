@@ -115,9 +115,8 @@ claim-verifier/
 │   ├── 01_eda.ipynb
 │   ├── 02_training.ipynb
 │   ├── 03_training_with_evidence.ipynb
-│   ├── 04_fetch_evidence.ipynb
-│   ├── 05_build_wiki_index.ipynb
-│   └── 06_baseline_comparison.ipynb
+│   ├── 04_build_wiki_index.ipynb
+│   └── 05_baseline_comparison.ipynb
 │
 ├── data/
 │   ├── raw/
