@@ -27,12 +27,6 @@ The main idea is to focus on the **relationship between a claim and its evidence
 User Claim
     │
     ▼
-┌─────────────────────────┐
-│   Text Preprocessing    │
-│      spaCy / NLTK       │
-└─────────────────────────┘
-    │
-    ▼
 ┌────────────────┐    ┌──────────────────┐
 │   Web Search   │    │    Wikipedia     │
 │   Serper API   │    │    REST API      │
