@@ -2,11 +2,11 @@ import httpx
 import time
 import wikipediaapi
 import wikipedia
-from functools import lru_cache
 from src.config import SERPER_API_KEY
 
 WIKIPEDIA_CACHE = {}
 WEBSEARCH_CHACHE = {}
+max_retries = 5
 
 def search_web(query: str, num_results: int = 5) -> list[str]:
     if query in WEBSEARCH_CHACHE:
@@ -16,21 +16,31 @@ def search_web(query: str, num_results: int = 5) -> list[str]:
         return []
 
     req_url = 'https://google.serper.dev/search'
-
     headers = {"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"}
     payload = {"q": query, "num": num_results} 
 
 
-    try:
-        response = httpx.post(url=req_url, headers=headers, json=payload)
-        response.raise_for_status()
-        organic = response.json()['organic']
+    for attempt in range(max_retries):
+        try:
+            response = httpx.post(url=req_url, headers=headers, json=payload, timeout=10)
+            response.raise_for_status()
+            data = response.json()
 
-        snippets = [x['snippet'] for x in organic]
-        WEBSEARCH_CHACHE[query] = snippets
-        return snippets
-    except Exception as e:
-        print(f'Exception occurred: {e}')
+            if 'organic' not in data:
+                print(f"Unexpected response: {data.keys()}")
+                return []
+            
+            snippets = [x['snippet'] for x in response.json()['organic']]
+            WEBSEARCH_CHACHE[query] = snippets
+            return snippets
+
+        except httpx.HTTPStatusError as e:
+            wait_time = 2 ** attempt
+            print(f"Attempt {attempt+1}/{max_retries} failed: HTTP {e}. Retrying in {wait_time}s...")
+            time.sleep(wait_time)
+        except Exception as e:
+            print(f"Attempt {attempt+1}/{max_retries} failed: HTTP {e}. Retrying in {2 ** attempt}s...")
+        print("Max retreis exceeded")
         return []
 
 def search_wikipedia(query: str, sentences: int = 10) -> list[str]:

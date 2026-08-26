@@ -8,7 +8,8 @@ TOP_K_EVIDENCE = 5
 MAX_SEQ_LENGTH = 512
 BATCH_SIZE=16
 EPOCHS=3
-MODEL_NAME="distilbert-base-uncased"
+BASE_MODEL="distilbert-base-uncased"
+TRAINED_MODEL_PATH='models/distilbert'
 LABELS = ["SUPPORTS", "REFUTES", "NOT ENOUGH INFO"]
 LABEL2ID = {
     "SUPPORTS":0,

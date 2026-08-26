@@ -1,22 +1,25 @@
+import os
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from functools import lru_cache
-from src.config import MODEL_NAME, ID2LABEL, LABEL2ID, MAX_SEQ_LENGTH
+from src.config import BASE_MODEL, ID2LABEL, LABEL2ID, MAX_SEQ_LENGTH, TRAINED_MODEL_PATH
+
+MODEL_PATH = TRAINED_MODEL_PATH if os.path.exists(TRAINED_MODEL_PATH) else BASE_MODEL
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 @lru_cache(maxsize=1)
 def get_tokenizer() -> AutoTokenizer:
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH)
     return tokenizer
 
 @lru_cache(maxsize=1)
 def get_model() -> AutoModelForSequenceClassification:
-    model = AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=3, id2label=ID2LABEL, label2id=LABEL2ID)
+    model = AutoModelForSequenceClassification.from_pretrained(MODEL_PATH, num_labels=3, id2label=ID2LABEL, label2id=LABEL2ID)
     model.to(device)
     return model
 
 def tokenize_pair(claim: str, evidence: list[str]) -> dict:
-    evidence_text = ' '.join(evidence)
+    evidence_text = ' '.join(e[:150] for e in evidence[:2])
     tokenizer = get_tokenizer()
     encodings = tokenizer(claim, evidence_text, truncation=True, padding='max_length', max_length=MAX_SEQ_LENGTH, return_tensors='pt')
     return encodings

@@ -4,3 +4,7 @@ src/__pycache__/
 *.py[cod]
 *$py.class
 /practice/
+/models
+data/processed
+/data/raw
+/data/cache
