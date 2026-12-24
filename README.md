@@ -2,6 +2,11 @@
 
 A system that takes a claim, searches the web for supporting evidence, and predicts whether the claim is **SUPPORTED**, **REFUTED**, or **NOT ENOUGH INFO** using NLP and a fine-tuned DistilBERT model.
 
+> **Verification status (Phase 2-3)**
+> - The retrieval, ranking, pipeline, evaluation and model-loading logic is covered by **58 unit tests** that mock network and ML calls (`pytest`, no GPU/ML stack required).
+> - The fine-tuned checkpoint is **not committed** (`models/distilbert` is gitignored) and the FEVER dataset is not bundled; the reported 94.0% metrics below have **not been reproduced**.
+> - `src/evaluate.py` computes accuracy, macro/weighted F1, per-class metrics and a confusion matrix on FEVER-format JSONL when a trained checkpoint and data are supplied. It was smoke-tested on a small synthetic set against a local trained checkpoint; no benchmark score is claimed. `verify_claim()` refuses to run without a trained checkpoint instead of silently using a random classification head.
+
 ---
 
 ## 📌 Project Overview
@@ -10,14 +15,12 @@ Misinformation spreads incredibly fast, and manually checking every claim isn't 
 
 The system takes a claim from the user and goes through several steps:
 
-1. Takes a natural-language claim as input.
-2. Searches the live web using Google Search through the Serper API and Wikipedia.
+1. Takes a natural-language claim as input (normalized, non-empty, ≤ 1000 characters).
+2. Searches the live web using Google Search through the Serper API and Wikipedia. Both sources are optional and degrade to empty results on failure.
 3. Collects potentially relevant evidence from the retrieved sources.
-4. Uses Sentence-BERT to rank the evidence based on semantic similarity to the claim.
+4. Uses Sentence-BERT (`all-MiniLM-L6-v2`) cosine similarity to rank the evidence and keep the top 5.
 5. Passes the claim and the most relevant evidence to a DistilBERT model fine-tuned on the FEVER dataset.
-6. Returns a verdict, confidence score, supporting evidence, and source links.
-
-The main idea is to focus on the **relationship between a claim and its evidence**, rather than simply looking at writing style or assuming that a particular website is trustworthy.
+6. Returns a verdict, confidence score, supporting evidence, and source links, plus the model actually used.
 
 ---
 
@@ -36,15 +39,14 @@ User Claim
                ▼
 ┌──────────────────────────────┐
 │      Semantic Filtering      │
-│  Sentence-BERT + similarity  │
-│       Top-5 evidence         │
+│  Sentence-BERT + cosine top-5│
 └──────────────────────────────┘
                │
                ▼
 ┌──────────────────────────────┐
 │       NLI Classification      │
-│         DistilBERT            │
-│   Claim + Evidence → Verdict  │
+│ DistilBERT (requires trained  │
+│ checkpoint; no silent fallback)│
 └──────────────────────────────┘
                │
                ▼
@@ -56,54 +58,44 @@ User Claim
 
 ---
 
-## 📊 Results
+## 📊 Results (reported, not reproduced here)
 
-### Model Comparison
+The metrics below are taken from the committed notebook outputs and the author's notes. The trained weights (`models/distilbert`) and FEVER data are not in the repository, so these numbers **could not be re-run or verified** during Phase 2 remediation.
 
-| Model                        |  Accuracy | F1 SUPPORTS | F1 REFUTES |    F1 NEI |  Macro F1 |
-| ---------------------------- | --------: | ----------: | ---------: | --------: | --------: |
-| TF-IDF + Logistic Regression |     75.1% |       0.667 |      0.628 |     0.959 |     0.751 |
-| TF-IDF + LinearSVM           |     74.9% |       0.707 |      0.503 |     0.982 |     0.731 |
-| **DistilBERT (ours)**        | **94.0%** |   **0.910** |  **0.910** | **0.990** | **0.940** |
+| Model | Accuracy | F1 SUPPORTS | F1 REFUTES | F1 NEI | Macro F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TF-IDF + Logistic Regression | 75.1% | 0.667 | 0.628 | 0.959 | 0.751 |
+| TF-IDF + SVM (RBF) | 74.9% | 0.707 | 0.503 | 0.982 | 0.731 |
+| **DistilBERT + evidence (fine-tuned)** | **94.0%** | **0.910** | **0.910** | **0.990** | **0.940** |
 
-### Training Progression
+- `notebooks/03_training_with_evidence.ipynb` saved outputs show accuracy 0.94 / macro avg 0.94 on 9,999 examples.
+- `notebooks/02_training.ipynb` saved outputs show claim-only DistilBERT accuracy around 0.62–0.63.
+- `notebooks/05_baseline_comparison.ipynb` saved outputs show the TF-IDF baselines around 0.75–0.76.
 
-| Training Setup                               | Accuracy | What I observed                                       |
-| -------------------------------------------- | -------: | ----------------------------------------------------- |
-| DistilBERT, claim only, 20k samples          |      57% | The model was heavily biased toward SUPPORTS          |
-| DistilBERT, claim only, 50k + class weights  |      63% | Better class balance, but REFUTES was still difficult |
-| DistilBERT, claim + article titles           |     ~65% | Titles alone didn't provide enough evidence           |
-| **DistilBERT, claim + FEVER sentences, 50k** |  **94%** | Adding actual evidence produced a major improvement   |
+### What the author learned
 
-### What I Learned
+**REFUTES was the hardest class for the traditional models.** The reported SVM F1 on REFUTES was about 0.50 versus 0.63 for Logistic Regression.
 
-**REFUTES was the hardest class for the traditional models.**
-The SVM achieved only 0.50 F1 on REFUTES, while Logistic Regression achieved 0.63. This suggests that identifying contradictions is harder than simply matching words between a claim and a document.
+**Evidence made a large difference.** Training DistilBERT with actual FEVER evidence sentences instead of claim text alone raised reported accuracy from ~63% to ~94%.
 
-**Evidence made a huge difference.**
-The biggest improvement came when I trained DistilBERT using both the claim and actual FEVER evidence sentences. Accuracy increased from 63% to 94%, which showed how important the quality of the evidence is to the task.
+**Claim phrasing matters.** Small wording changes, including wrapping a claim in quotes, can change predictions.
 
-**The way a claim is written matters.**
-I noticed that small changes in phrasing could affect predictions. For example, putting a claim inside quotation marks could sometimes confuse the model and cause it to predict NEI.
-
-**Recent claims are more challenging.**
-The model was trained using the FEVER dataset, which is based on Wikipedia data from 2017. Because of this, it is naturally better suited to established factual claims than breaking news or very recent events.
+**Recent claims are harder.** The model was trained on FEVER, built from a 2017 Wikipedia dump, so it is better suited to established facts than breaking news.
 
 ---
 
 ## 🗂️ Project Structure
 
 ```text
-claim-verifier/
-│
+.
 ├── src/
-│   ├── config.py
-│   ├── retriever.py
-│   ├── semantic_filter.py
-│   ├── baseline_model.py
-│   ├── nli_model.py
-│   ├── pipeline.py
-│   └── evaluate.py
+│   ├── config.py            # env loading, labels, model paths, top-k
+│   ├── retriever.py         # Serper web search + Wikipedia retrieval (bounded cache, retries)
+│   ├── semantic_filter.py   # Sentence-BERT + numpy cosine ranking (top-k)
+│   ├── baseline_model.py    # TF-IDF + LogisticRegression / RBF SVM training + evaluation
+│   ├── nli_model.py         # DistilBERT loading/inference; refuses untrained fallback by default
+│   ├── pipeline.py          # validate_claim + verify_claim (retrieve → filter → predict)
+│   └── evaluate.py          # FEVER-format JSONL evaluation (requires trained checkpoint)
 │
 ├── notebooks/
 │   ├── 01_eda.ipynb
@@ -112,24 +104,15 @@ claim-verifier/
 │   ├── 04_build_wiki_index.ipynb
 │   └── 05_baseline_comparison.ipynb
 │
-├── data/
-│   ├── raw/
-│   │   ├── train.jsonl
-│   │   ├── paper_dev.jsonl
-│   │   ├── paper_test.jsonl
-│   │   └── wiki-pages/
-│   │
-│   ├── processed/
-│   └── cache/
-│       └── wiki_index.pkl
-│
-├── models/
-│   └── distilbert/
-│
-├── app.py
-├── requirements.txt
-└── .env
+├── tests/                   # unit tests (network & ML mocked)
+├── app.py                   # Streamlit demo
+├── requirements.txt         # full environment freeze (UTF-8; originally UTF-16LE)
+├── requirements-dev.txt     # lightweight test-only dependencies
+├── pytest.ini
+├── .env.example
+└── .github/workflows/ci.yml
 ```
+
 
 ---
 
@@ -139,125 +122,146 @@ claim-verifier/
 
 ```bash
 git clone https://github.com/Gautamo1/Real-Time-Evidence-Based-Claim-Verification-Using-NLP-and-Live-Web-Retrieval.git
-cd claim-verifier
+cd Real-Time-Evidence-Based-Claim-Verification-Using-NLP-and-Live-Web-Retrieval
 ```
 
 ### 2. Create a virtual environment
 
-**Windows:**
-
 ```bash
 python -m venv venv
-venv\Scripts\activate
-```
-
-**Mac/Linux:**
-
-```bash
-python -m venv venv
+# Windows: venv\Scripts\activate
 source venv/bin/activate
 ```
 
 ### 3. Install dependencies
 
+`requirements.txt` is a full freeze of the original training/demo environment (torch, transformers, sentence-transformers, streamlit, etc.). It requires **Python 3.12+** (`numpy==2.5.2` and `scipy==1.18.1` declare `Requires-Python >=3.12`). It was **not** installed or re-validated during Phase 2 (the ML stack is multi-GB and requires a GPU/appropriate environment).
+
 ```bash
-pip install torch transformers datasets sentence-transformers
-pip install scikit-learn pandas numpy requests python-dotenv
-pip install wikipedia-api wikipedia streamlit httpx
+pip install -r requirements.txt
 ```
 
-### 4. Configure the API key
+For the tests only, a lightweight dependency set is enough (verified locally on Python 3.11):
 
-Create a `.env` file in the project root:
+```bash
+pip install -r requirements-dev.txt
+```
+
+### 4. Configure environment variables
+
+Create a `.env` file in the project root (gitignored):
 
 ```text
 SERPER_API_KEY=your_key_here
 ```
 
-You can get a Serper API key from [serper.dev](https://serper.dev).
+Get a key from [serper.dev](https://serper.dev). Without a key, web search is skipped and only Wikipedia evidence is used. Never commit real keys; `.env.example` contains no secrets.
 
-### 5. Download the FEVER dataset
+`ALLOW_UNTRAINED_FALLBACK=1` is an explicit opt-in for plumbing tests only: it loads the base `distilbert-base-uncased` with a freshly initialized classification head, and `model_used` is then reported as `untrained-fallback:...`. **Its verdicts are meaningless.**
 
-Download the FEVER dataset files and place them inside `data/raw/`.
+### 5. Download the FEVER dataset (training only)
 
-The project uses:
+Place these under `data/raw/`: `train.jsonl`, `paper_dev.jsonl`, `paper_test.jsonl`, `wiki-pages.zip`, extracted to `data/raw/wiki-pages/`. Data is gitignored.
 
-* `train.jsonl`
-* `paper_dev.jsonl`
-* `paper_test.jsonl`
-* `wiki-pages.zip`
-
-Extract the Wikipedia dump into:
-
-```text
-data/raw/wiki-pages/
-```
-
-### 6. Build the Wikipedia index
-
-Run:
+### 6. (Optional) Build the Wikipedia index
 
 ```bash
-jupyter notebook notebooks/05_build_wiki_index.ipynb
+jupyter notebook notebooks/04_build_wiki_index.ipynb
 ```
 
-Running the notebook creates a sentence-level Wikipedia index from the FEVER Wikipedia dump.
-
 ### 7. Train the model
-
-Run:
 
 ```bash
 jupyter notebook notebooks/03_training_with_evidence.ipynb
 ```
 
-This fine-tunes DistilBERT using 50k FEVER examples with claim-evidence pairs.
+This fine-tunes DistilBERT with 50k claim-evidence examples and must produce `models/distilbert/` (including `config.json`, tokenizer files and weight files). Checkpoint detection requires actual weights with `pre_classifier` + 3-class `classifier` parameters, so a bare base DistilBERT checkout is rejected. Without that checkpoint, inference raises `MissingTrainedModelError` with instructions.
 
 ---
 
 ## 🚀 Running the Demo
 
-The project includes a Streamlit interface.
-
-Start it with:
-
 ```bash
 streamlit run app.py
 ```
 
-The application will be available locally at:
+The UI is served at `http://localhost:8501`. Enter a claim and press **Verify**; the sidebar example buttons populate the input. If the checkpoint is missing, the app shows the error message instead of a fake verdict. The sidebar's performance table is labelled as coming from the training notebook.
 
-```text
-http://localhost:8501
-```
-
-You can enter a claim and see the predicted verdict along with the retrieved evidence and source links.
+> The Streamlit UI could not be launched in the remediation environment (no Streamlit/ML stack installed); `app.py` passes syntax compilation and the pipeline behavior it calls is unit-tested.
 
 ---
 
 ## 🧪 Using the Pipeline from Python
 
-The complete verification pipeline can also be called directly:
-
 ```python
 from src.pipeline import verify_claim
 
-result = verify_claim(
-    "The Eiffel Tower is located in Paris."
-)
+result = verify_claim("The Eiffel Tower is located in Paris.")
 
-print(result["verdict"])
-print(result["confidence"])
-print(result["evidence"])
-print(result["sources"])
+print(result["verdict"])       # SUPPORTS / REFUTES / NOT ENOUGH INFO
+print(result["confidence"])    # model confidence
+print(result["evidence"])      # top evidence sentences
+print(result["sources"])       # titles, URLs, source types
+print(result["model_used"])    # e.g. "fine-tuned:models/distilbert"
 ```
 
-A result contains:
+Notes:
 
-* `verdict` — SUPPORTS, REFUTES, or NOT ENOUGH INFO
-* `confidence` — model confidence
-* `evidence` — retrieved evidence sentences
-* `sources` — source titles, URLs, and source type
+- `verify_claim` checks for the trained checkpoint **before** making network calls and raises `src.nli_model.MissingTrainedModelError` if it is absent and `ALLOW_UNTRAINED_FALLBACK` is not enabled.
+- The previous unused `use_baseline` argument was removed; it only relabelled `model_used` without running a baseline model. Baseline classifiers are trained/evaluated via `src/baseline_model.py` in the notebooks.
+- Empty/whitespace/non-string claims and claims over 1000 characters raise `ValueError`.
+
+---
+
+### Evaluate on FEVER-format data
+
+`src/evaluate.py` scores the fine-tuned checkpoint on JSONL records with `claim`, `label`
+(`SUPPORTS` / `REFUTES` / `NOT ENOUGH INFO`), and FEVER `evidence` annotations (resolved through
+`--wiki-index`, a pickle mapping title -> `{sentence_id: sentence}` as built by the wiki-index
+notebook) or a direct `evidence_text` field.
+
+```bash
+python -m src.evaluate --data data/raw/paper_dev.jsonl \
+    --wiki-index data/cache/wiki_index.pkl --limit 2000 --output evaluation_report.json
+```
+
+The report contains accuracy, macro/weighted F1, per-class precision/recall/F1/support, the
+confusion matrix, and counts of evidence-backed vs claim-only examples. It refuses to score an
+untrained fallback model. Place the FEVER files under `data/raw/` first (step 5) and provide a
+trained checkpoint at `models/distilbert/` (or pass `--model-path`). No evaluation metrics are
+shipped with this repository because the FEVER dataset is not included.
+
+---
+
+## ✅ Testing
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Verified in the Phase 2 remediation environment and Phase 3 review (Python 3.11, Windows): **58 passed** in ~1 s.
+
+| Test file | Coverage |
+|---|---|
+| `tests/test_retriever.py` | Serper success/no-key/missing-organic/retry/backoff/invalid-JSON handling; Wikipedia parsing, sentence filtering, caching, bounded cache eviction, error degradation; evidence merge |
+| `tests/test_semantic_filter.py` | cosine ranking order, single-candidate regression (old `squeeze()` bug), empty/zero vectors, model invocation with mocked encoder |
+| `tests/test_nli_model.py` | trained-checkpoint detection, refusal without checkpoint, explicit/env fallback labelling, actual `model_used` strings |
+| `tests/test_pipeline.py` | claim validation/normalization, fail-fast before retrieval when checkpoint missing, result shape, empty-evidence path, removed `use_baseline` switch |
+| `tests/test_evaluate.py` | metric math (accuracy, macro/weighted F1, per-class P/R/F1, confusion matrix), evidence context building from FEVER annotations, training-format text construction, label filtering, refusal of missing checkpoints (predictor mocked) |
+
+**Not covered by the automated test suite:** torch/transformers model loading and inference, SentenceTransformer encoding, `baseline_model.py` training/evaluation, live Serper/Wikipedia calls, the Streamlit UI, and notebook execution. Network and ML calls are mocked in tests. `src/evaluate.py` was additionally smoke-checked against a local trained checkpoint on a small synthetic set; no FEVER benchmark accuracy/F1 is claimed because the FEVER data is not included in the repository.
+
+CI (`.github/workflows/ci.yml`) installs `requirements-dev.txt` on Python 3.11 and runs pytest.
+
+---
+
+## 🔐 Security & Privacy Notes
+
+- **Claim text leaves your machine** when verification runs: it is sent to the Serper API when `SERPER_API_KEY` is set, and used in Wikipedia search queries. Do not submit confidential claims to the demo.
+- API keys live only in `.env` (gitignored); `SERPER_API_KEY` is never logged. No credentials were present in the repository at audit time.
+- Input is validated/normalized; HTTP retries are bounded; caches are bounded to prevent unbounded memory growth.
+- There is no authentication/rate limiting on the Streamlit demo or library — deploy behind appropriate controls.
 
 ---
 
@@ -267,20 +271,9 @@ A result contains:
 
 This project uses the FEVER dataset to train and evaluate the NLI model.
 
-The dataset contains:
-
-* **145,449** training claims
-* **9,999** development claims
-* **9,999** test claims
-* Three labels:
-
-  * SUPPORTS
-  * REFUTES
-  * NOT ENOUGH INFO
-
-The evidence is based on Wikipedia articles from the June 2017 Wikipedia dump.
-
-### Citation
+- **145,449** training claims, **9,999** development claims, **9,999** test claims
+- Labels: `SUPPORTS`, `REFUTES`, `NOT ENOUGH INFO`
+- Evidence based on the June 2017 Wikipedia dump
 
 ```bibtex
 @inproceedings{Thorne18Fever,
@@ -295,51 +288,39 @@ The evidence is based on Wikipedia articles from the June 2017 Wikipedia dump.
 
 ## 🛠️ Tech Stack
 
-| Component           | Technology                               |
-| ------------------- | ---------------------------------------- |
-| NLI Model           | `distilbert-base-uncased`                |
-| Semantic Filtering  | `all-MiniLM-L6-v2`                       |
-| Classical Baselines | TF-IDF + Logistic Regression / LinearSVM |
-| Web Search          | Serper API                               |
-| Wikipedia           | Wikipedia REST API                       |
-| Deep Learning       | PyTorch + Hugging Face Transformers      |
-| Demo                | Streamlit                                |
-| Data Processing     | Pandas, NumPy, scikit-learn              |
+| Component | Technology |
+| --- | --- |
+| NLI Model | `distilbert-base-uncased` fine-tuned on FEVER |
+| Semantic Filtering | `all-MiniLM-L6-v2` (Sentence-Transformers) |
+| Classical Baselines | TF-IDF + Logistic Regression / RBF SVM |
+| Web Search | Serper API |
+| Wikipedia | Wikipedia REST API + `wikipedia` search |
+| Deep Learning | PyTorch + Hugging Face Transformers (lazy imports) |
+| Demo | Streamlit |
+| Data Processing | Pandas, NumPy, scikit-learn |
 
 ---
 
 ## ⚠️ Limitations
 
-There are several limitations to keep in mind.
-
-**Training data is relatively old.**
-The model learns from Wikipedia-based claims from around 2017, so it may not perform as well on recent events, breaking news, or rapidly changing information.
-
-**The system depends on retrieval quality.**
-Even a strong classifier cannot make a good decision if the retrieved evidence is irrelevant or incomplete. If the search API or Wikipedia is unavailable, the system has less information to work with.
-
-**Claim phrasing can affect predictions.**
-Ambiguous wording, slang, brand names, and quoted statements can sometimes make both retrieval and classification more difficult.
-
-**The current system is English-only.**
-It does not currently support multilingual claims or evidence.
-
-**A high model score does not guarantee real-world fact-checking accuracy.**
-The reported 94% accuracy comes from the evaluation setup used with FEVER-style data. Real-world claims are more diverse and can require multiple sources, temporal reasoning, and domain-specific knowledge.
+- The reported 94% accuracy comes from FEVER-style evaluation and **was not reproduced**; the checkpoint and data are not in the repo, and a high FEVER score does not guarantee real-world fact-checking accuracy.
+- Training data is from a 2017 Wikipedia snapshot; recent events and breaking news are harder.
+- Retrieval quality bounds answer quality; Serper/Wikipedia outages reduce evidence.
+- Claim phrasing, ambiguity and quoted statements can change predictions.
+- English-only. No multilingual support.
+- There is no license file in the repository yet (owner decision).
 
 ---
 
 ## 🔮 Future Improvements
 
-There are several directions I would like to explore next:
-
-* Fine-tune the model on newer fact-checking datasets such as LIAR and FEVEROUS.
-* Add multilingual support using models such as multilingual BERT.
-* Replace or complement keyword-based web retrieval with dense retrieval using DPR and FAISS.
-* Improve evidence ranking and source selection.
-* Add explainability so users can see which parts of the evidence influenced the prediction.
-* Better handle recent events and time-sensitive claims.
-* Evaluate the complete retrieval + classification pipeline separately from the FEVER classification model.
+- Publish the trained checkpoint and a reproducible evaluation script/report (with dataset hashes and exact commands).
+- Add an integration test that runs retrieval + a small/fixture model end-to-end in CI with a cached checkpoint.
+- Fine-tune on newer fact-checking datasets such as LIAR and FEVEROUS.
+- Add multilingual support using models such as multilingual BERT.
+- Replace/complement keyword web retrieval with dense retrieval (DPR + FAISS).
+- Add explainability showing which evidence influenced the prediction.
+- Evaluate the retrieval + classification pipeline separately from the NLI model.
 
 ---
 
