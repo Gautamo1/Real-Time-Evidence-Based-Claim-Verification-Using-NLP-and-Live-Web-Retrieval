@@ -1,4 +1,5 @@
 # 🔍 Real-Time Evidence-Based Claim Verification Using NLP
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
 A system that takes a claim, searches the web for supporting evidence, and predicts whether the claim is **SUPPORTED**, **REFUTED**, or **NOT ENOUGH INFO** using NLP and a fine-tuned DistilBERT model.
 
