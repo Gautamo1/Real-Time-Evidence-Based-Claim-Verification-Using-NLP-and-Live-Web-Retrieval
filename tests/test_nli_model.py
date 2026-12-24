@@ -1,4 +1,7 @@
 """Unit tests for model resolution and untrained-fallback refusal."""
+import json
+import struct
+
 import pytest
 
 from src import nli_model
@@ -11,10 +14,24 @@ from src.nli_model import (
 )
 
 
-def _make_checkpoint(tmp_path):
+def _write_safetensors(path, header):
+    raw = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+
+
+def _make_checkpoint(tmp_path, header=None):
     ckpt = tmp_path / "distilbert"
     ckpt.mkdir()
     (ckpt / "config.json").write_text("{}", encoding="utf-8")
+    _write_safetensors(
+        ckpt / "model.safetensors",
+        header
+        if header is not None
+        else {
+            "pre_classifier.weight": {"dtype": "F32", "shape": [768, 768]},
+            "classifier.weight": {"dtype": "F32", "shape": [3, 768]},
+        },
+    )
     return ckpt
 
 
@@ -30,6 +47,48 @@ def test_resolve_model_path_rejects_incomplete_checkpoint_dir(tmp_path):
     empty.mkdir()
     with pytest.raises(MissingTrainedModelError):
         resolve_model_path(str(empty), allow_untrained_fallback=False)
+
+
+def test_resolve_model_path_rejects_config_only_base_checkout(tmp_path):
+    ckpt = tmp_path / "distilbert"
+    ckpt.mkdir()
+    (ckpt / "config.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(MissingTrainedModelError):
+        resolve_model_path(str(ckpt), allow_untrained_fallback=False)
+
+
+def test_resolve_model_path_rejects_weights_without_trained_head(tmp_path):
+    # A base DistilBertModel checkpoint has encoder weights but no NLI head.
+    ckpt = _make_checkpoint(
+        tmp_path,
+        header={"distilbert.transformer.layer.0.weight": {"dtype": "F32", "shape": [768, 768]}},
+    )
+    with pytest.raises(MissingTrainedModelError):
+        resolve_model_path(str(ckpt), allow_untrained_fallback=False)
+
+
+def test_resolve_model_path_rejects_wrong_label_count(tmp_path):
+    ckpt = tmp_path / "binary"
+    ckpt.mkdir()
+    (ckpt / "config.json").write_text("{}", encoding="utf-8")
+    _write_safetensors(
+        ckpt / "model.safetensors",
+        {
+            "pre_classifier.weight": {"dtype": "F32", "shape": [768, 768]},
+            "classifier.weight": {"dtype": "F32", "shape": [2, 768]},
+        },
+    )
+    with pytest.raises(MissingTrainedModelError):
+        resolve_model_path(str(ckpt), allow_untrained_fallback=False)
+
+
+def test_resolve_model_path_rejects_corrupt_weights(tmp_path):
+    ckpt = tmp_path / "distilbert"
+    ckpt.mkdir()
+    (ckpt / "config.json").write_text("{}", encoding="utf-8")
+    (ckpt / "model.safetensors").write_bytes(b"not a safetensors file")
+    with pytest.raises(MissingTrainedModelError):
+        resolve_model_path(str(ckpt), allow_untrained_fallback=False)
 
 
 def test_resolve_model_path_refuses_missing_checkpoint_by_default(tmp_path):

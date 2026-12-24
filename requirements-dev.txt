@@ -6,3 +6,6 @@ numpy==2.4.6
 pytest==9.1.1
 wikipedia-api==0.10.0
 wikipedia==1.4.0
+# wikipedia 1.4.0 imports bs4 at module import time but does not declare it.
+beautifulsoup4==4.15.0
+requests==2.34.2

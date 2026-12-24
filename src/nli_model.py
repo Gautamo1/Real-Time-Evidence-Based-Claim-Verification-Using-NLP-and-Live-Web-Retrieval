@@ -13,7 +13,10 @@ package can be imported and tested without the multi-GB stack installed.
 """
 from __future__ import annotations
 
+import json
 import os
+import struct
+import zipfile
 from functools import lru_cache
 
 from src.config import BASE_MODEL, ID2LABEL, LABEL2ID, MAX_SEQ_LENGTH, TRAINED_MODEL_PATH
@@ -23,8 +26,70 @@ class MissingTrainedModelError(RuntimeError):
     """Raised when no fine-tuned checkpoint exists and fallback is disabled."""
 
 
+def _safetensors_header(path: str) -> dict | None:
+    try:
+        with open(path, "rb") as handle:
+            raw_len = handle.read(8)
+            if len(raw_len) != 8:
+                return None
+            header_len = struct.unpack("<Q", raw_len)[0]
+            # A sane header is a small JSON object; refuse absurd lengths.
+            if header_len <= 0 or header_len > 64 * 1024 * 1024:
+                return None
+            header = json.loads(handle.read(header_len).decode("utf-8"))
+        return header if isinstance(header, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _has_trained_classification_head(ckpt_dir: str) -> bool:
+    """Verify weight files exist and contain a trained 3-class NLI head.
+
+    ``config.json`` alone also exists in every base DistilBERT checkout, so a
+    bare base model would previously be accepted and given a freshly
+    initialised classification head. Require actual weights with the
+    ``pre_classifier`` + ``classifier`` parameters sized for the three FEVER
+    labels.
+    """
+    safetensors_path = os.path.join(ckpt_dir, "model.safetensors")
+    if os.path.isfile(safetensors_path):
+        header = _safetensors_header(safetensors_path)
+        if header is None:
+            return False
+        keys = set(header) - {"__metadata__"}
+        if not any(k.startswith("pre_classifier.") for k in keys):
+            return False
+        classifier = header.get("classifier.weight")
+        if not isinstance(classifier, dict):
+            return False
+        shape = classifier.get("shape")
+        if not isinstance(shape, list) or not shape or shape[0] != len(ID2LABEL):
+            return False
+        return True
+
+    bin_path = os.path.join(ckpt_dir, "pytorch_model.bin")
+    if os.path.isfile(bin_path):
+        # Avoid executing pickle payloads: inspect the zip archive namelist of
+        # the standard PyTorch >= 1.6 zip serialization format only.
+        try:
+            with zipfile.ZipFile(bin_path) as archive:
+                names = archive.namelist()
+        except (OSError, zipfile.BadZipFile):
+            return False
+        return any("pre_classifier" in n for n in names) and any(
+            "classifier" in n for n in names
+        )
+
+    return False
+
+
 def _is_trained_checkpoint(path: str | None) -> bool:
-    return bool(path) and os.path.isdir(path) and os.path.isfile(os.path.join(path, "config.json"))
+    return (
+        bool(path)
+        and os.path.isdir(path)
+        and os.path.isfile(os.path.join(path, "config.json"))
+        and _has_trained_classification_head(path)
+    )
 
 
 def resolve_model_path(

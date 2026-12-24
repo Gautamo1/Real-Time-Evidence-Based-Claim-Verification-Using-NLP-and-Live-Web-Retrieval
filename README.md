@@ -2,10 +2,10 @@
 
 A system that takes a claim, searches the web for supporting evidence, and predicts whether the claim is **SUPPORTED**, **REFUTED**, or **NOT ENOUGH INFO** using NLP and a fine-tuned DistilBERT model.
 
-> **Verification status (Phase 2 remediation)**
-> - The retrieval, ranking, pipeline and model-loading logic is covered by **47 unit tests** that mock network and ML calls (`pytest`, no GPU/ML stack required).
-> - The **fine-tuned checkpoint is not in the repository** (`models/distilbert` is gitignored) and the FEVER dataset is not bundled. The ML/NLI end-to-end path was **not executed** in remediation (no trained weights, no torch/transformers stack installed, no Serper key).
-> - The accuracy figures below are **author-reported / recorded in committed notebook outputs**; they were **not independently reproduced**. `verify_claim()` now refuses to run without a trained checkpoint instead of silently using a random classification head.
+> **Verification status (Phase 2-3)**
+> - The retrieval, ranking, pipeline, evaluation and model-loading logic is covered by **58 unit tests** that mock network and ML calls (`pytest`, no GPU/ML stack required).
+> - The fine-tuned checkpoint is **not committed** (`models/distilbert` is gitignored) and the FEVER dataset is not bundled; the reported 94.0% metrics below have **not been reproduced**.
+> - `src/evaluate.py` computes accuracy, macro/weighted F1, per-class metrics and a confusion matrix on FEVER-format JSONL when a trained checkpoint and data are supplied. It was smoke-tested on a small synthetic set against a local trained checkpoint; no benchmark score is claimed. `verify_claim()` refuses to run without a trained checkpoint instead of silently using a random classification head.
 
 ---
 
@@ -94,7 +94,8 @@ The metrics below are taken from the committed notebook outputs and the author's
 │   ├── semantic_filter.py   # Sentence-BERT + numpy cosine ranking (top-k)
 │   ├── baseline_model.py    # TF-IDF + LogisticRegression / RBF SVM training + evaluation
 │   ├── nli_model.py         # DistilBERT loading/inference; refuses untrained fallback by default
-│   └── pipeline.py          # validate_claim + verify_claim (retrieve → filter → predict)
+│   ├── pipeline.py          # validate_claim + verify_claim (retrieve → filter → predict)
+│   └── evaluate.py          # FEVER-format JSONL evaluation (requires trained checkpoint)
 │
 ├── notebooks/
 │   ├── 01_eda.ipynb
@@ -112,7 +113,6 @@ The metrics below are taken from the committed notebook outputs and the author's
 └── .github/workflows/ci.yml
 ```
 
-(There is no `src/evaluate.py`; evaluation lives in the training/baseline notebooks.)
 
 ---
 
@@ -135,7 +135,7 @@ source venv/bin/activate
 
 ### 3. Install dependencies
 
-`requirements.txt` is a full freeze of the original training/demo environment (torch, transformers, sentence-transformers, streamlit, etc.). Install it in a Python version compatible with those pins. It was **not** installed or re-validated during Phase 2 (the ML stack is multi-GB and requires a GPU/appropriate environment).
+`requirements.txt` is a full freeze of the original training/demo environment (torch, transformers, sentence-transformers, streamlit, etc.). It requires **Python 3.12+** (`numpy==2.5.2` and `scipy==1.18.1` declare `Requires-Python >=3.12`). It was **not** installed or re-validated during Phase 2 (the ML stack is multi-GB and requires a GPU/appropriate environment).
 
 ```bash
 pip install -r requirements.txt
@@ -175,7 +175,7 @@ jupyter notebook notebooks/04_build_wiki_index.ipynb
 jupyter notebook notebooks/03_training_with_evidence.ipynb
 ```
 
-This fine-tunes DistilBERT with 50k claim-evidence examples and must produce `models/distilbert/` (including `config.json`). Without that checkpoint, inference raises `MissingTrainedModelError` with instructions.
+This fine-tunes DistilBERT with 50k claim-evidence examples and must produce `models/distilbert/` (including `config.json`, tokenizer files and weight files). Checkpoint detection requires actual weights with `pre_classifier` + 3-class `classifier` parameters, so a bare base DistilBERT checkout is rejected. Without that checkpoint, inference raises `MissingTrainedModelError` with instructions.
 
 ---
 
@@ -213,6 +213,26 @@ Notes:
 
 ---
 
+### Evaluate on FEVER-format data
+
+`src/evaluate.py` scores the fine-tuned checkpoint on JSONL records with `claim`, `label`
+(`SUPPORTS` / `REFUTES` / `NOT ENOUGH INFO`), and FEVER `evidence` annotations (resolved through
+`--wiki-index`, a pickle mapping title -> `{sentence_id: sentence}` as built by the wiki-index
+notebook) or a direct `evidence_text` field.
+
+```bash
+python -m src.evaluate --data data/raw/paper_dev.jsonl \
+    --wiki-index data/cache/wiki_index.pkl --limit 2000 --output evaluation_report.json
+```
+
+The report contains accuracy, macro/weighted F1, per-class precision/recall/F1/support, the
+confusion matrix, and counts of evidence-backed vs claim-only examples. It refuses to score an
+untrained fallback model. Place the FEVER files under `data/raw/` first (step 5) and provide a
+trained checkpoint at `models/distilbert/` (or pass `--model-path`). No evaluation metrics are
+shipped with this repository because the FEVER dataset is not included.
+
+---
+
 ## ✅ Testing
 
 ```bash
@@ -220,7 +240,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Verified in the Phase 2 remediation environment (Python 3.11, Windows): **47 passed** in ~0.8 s.
+Verified in the Phase 2 remediation environment and Phase 3 review (Python 3.11, Windows): **58 passed** in ~1 s.
 
 | Test file | Coverage |
 |---|---|
@@ -228,8 +248,9 @@ Verified in the Phase 2 remediation environment (Python 3.11, Windows): **47 pas
 | `tests/test_semantic_filter.py` | cosine ranking order, single-candidate regression (old `squeeze()` bug), empty/zero vectors, model invocation with mocked encoder |
 | `tests/test_nli_model.py` | trained-checkpoint detection, refusal without checkpoint, explicit/env fallback labelling, actual `model_used` strings |
 | `tests/test_pipeline.py` | claim validation/normalization, fail-fast before retrieval when checkpoint missing, result shape, empty-evidence path, removed `use_baseline` switch |
+| `tests/test_evaluate.py` | metric math (accuracy, macro/weighted F1, per-class P/R/F1, confusion matrix), evidence context building from FEVER annotations, training-format text construction, label filtering, refusal of missing checkpoints (predictor mocked) |
 
-**Not covered / not verified:** torch/transformers model loading and inference, SentenceTransformer encoding, `baseline_model.py` training/evaluation (scikit-learn not installed), live Serper/Wikipedia calls, the Streamlit UI, notebook execution, and the reported accuracy/F1 figures. Network and ML calls are mocked in tests.
+**Not covered by the automated test suite:** torch/transformers model loading and inference, SentenceTransformer encoding, `baseline_model.py` training/evaluation, live Serper/Wikipedia calls, the Streamlit UI, and notebook execution. Network and ML calls are mocked in tests. `src/evaluate.py` was additionally smoke-checked against a local trained checkpoint on a small synthetic set; no FEVER benchmark accuracy/F1 is claimed because the FEVER data is not included in the repository.
 
 CI (`.github/workflows/ci.yml`) installs `requirements-dev.txt` on Python 3.11 and runs pytest.
 
