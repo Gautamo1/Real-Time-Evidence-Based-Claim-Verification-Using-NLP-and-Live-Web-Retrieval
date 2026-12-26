@@ -1,5 +1,5 @@
 # Lightweight test-only dependencies (no torch / transformers / streamlit).
-# Versions verified in the Phase 2 remediation environment (Python 3.11, Windows).
+# Versions verified with Python 3.11 and 3.12 on Windows (CI uses Python 3.11).
 httpx==0.28.1
 python-dotenv==1.2.3
 numpy==2.4.6

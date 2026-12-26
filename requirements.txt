@@ -1,7 +1,7 @@
 # Full environment freeze recorded from the original training/demo environment.
 # Re-generated as UTF-8 (was UTF-16LE). The ML stack (torch/transformers/etc.)
-# is required to train models and run the Streamlit demo; it was NOT installed
-# or re-validated in the Phase 2 remediation environment.
+# is required to train models and run the Streamlit demo; it was not installed
+# or re-validated in the lightweight test environment.
 # For lightweight tests only, use requirements-dev.txt instead.
 
 aiohappyeyeballs==2.7.1
